@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Language Translator</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="page-shell">
+    <header class="app-header">
+        <div>
+            <h1>Language Translator</h1>
+            <p>Multi-language translation with auto-detect, live translate, history, favorites, voice input and dark mode.</p>
+        </div>
+        <div class="header-actions">
+            <button id="themeToggle" class="pill-button">Dark / Light</button>
+            <button id="swapButton" class="pill-button">Swap</button>
+        </div>
+    </header>
+
+    <main class="container">
+        <section class="control-panel">
+            <label class="field-label">
+                Text to translate
+                <textarea id="sourceText" placeholder="Enter text here..." autocomplete="off"></textarea>
+            </label>
+
+            <div class="panel-row">
+                <label class="field-label">
+                    Source language
+                    <select id="sourceLang"></select>
+                </label>
+                <label class="field-label">
+                    Target language
+                    <select id="targetLang"></select>
+                </label>
+            </div>
+
+            <div class="panel-row panel-actions">
+                <button id="translateBtn" class="primary-button">Translate</button>
+                <button id="clearBtn" type="button" class="secondary-button">Clear</button>
+                <button id="micBtn" type="button" class="secondary-button">Voice Input</button>
+                <label class="live-toggle"><input id="liveTranslate" type="checkbox"> Live translate</label>
+            </div>
+
+            <div class="status-row">
+                <span id="charCount">0 chars</span>
+                <span id="wordCount">0 words</span>
+                <span id="errorMessage" class="error-text"></span>
+            </div>
+        </section>
+
+        <section class="result-panel">
+            <div class="result-header">
+                <h2>Translated Text</h2>
+                <div class="result-actions">
+                    <button id="copyBtn" type="button">Copy</button>
+                    <button id="speakBtn" type="button">Speak</button>
+                    <button id="favoriteBtn" type="button">Favorite</button>
+                    <button id="downloadBtn" type="button">Download TXT</button>
+                </div>
+            </div>
+            <div id="resultCard" class="result-card">
+                <div id="loadingSpinner" class="spinner hidden"></div>
+                <p id="translatedText" class="translated-text">Start typing to translate.</p>
+            </div>
+        </section>
+
+        <section class="history-panel">
+            <div class="tray">
+                <div class="tray-header"><h3>History</h3></div>
+                <div id="historyList" class="tray-list"></div>
+            </div>
+            <div class="tray">
+                <div class="tray-header"><h3>Favorites</h3></div>
+                <div id="favoritesList" class="tray-list"></div>
+            </div>
+        </section>
+    </main>
+</div>
+
+<script id="initialData" type="application/json">
+{"languages": {{ languages|tojson }}, "history": {{ history|tojson }}, "favorites": {{ favorites|tojson }}}
+</script>
+
+<script>
+const initialData = JSON.parse(document.getElementById('initialData').textContent);
+const languages = initialData.languages;
+const savedHistory = initialData.history;
+const savedFavorites = initialData.favorites;
+const textArea = document.getElementById('sourceText');
+const sourceLang = document.getElementById('sourceLang');
+const targetLang = document.getElementById('targetLang');
+const translateBtn = document.getElementById('translateBtn');
+const clearBtn = document.getElementById('clearBtn');
+const micBtn = document.getElementById('micBtn');
+const copyBtn = document.getElementById('copyBtn');
+const speakBtn = document.getElementById('speakBtn');
+const favoriteBtn = document.getElementById('favoriteBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+const themeToggle = document.getElementById('themeToggle');
+const swapButton = document.getElementById('swapButton');
+const liveTranslate = document.getElementById('liveTranslate');
+const charCount = document.getElementById('charCount');
+const wordCount = document.getElementById('wordCount');
+const errorMessage = document.getElementById('errorMessage');
+const translatedText = document.getElementById('translatedText');
+const resultCard = document.getElementById('resultCard');
+const loadingSpinner = document.getElementById('loadingSpinner');
+const historyList = document.getElementById('historyList');
+const favoritesList = document.getElementById('favoritesList');
+
+let recognition;
+let isSpeaking = false;
+let lastTranslation = {source: 'auto', target: 'en', source_text: '', translated_text: ''};
+let translateTimeout;
+
+function fillLanguageOptions() {
+    languages.forEach(([code, name]) => {
+        const optionSource = document.createElement('option');
+        optionSource.value = code;
+        optionSource.textContent = name;
+        sourceLang.append(optionSource);
+
+        const optionTarget = document.createElement('option');
+        optionTarget.value = code;
+        optionTarget.textContent = name;
+        targetLang.append(optionTarget);
+    });
+    sourceLang.value = 'auto';
+    targetLang.value = 'en';
+}
+
+function updateCounters() {
+    const text = textArea.value;
+    charCount.textContent = `${text.length} chars`;
+    const words = text.trim().split(/\s+/).filter(Boolean).length;
+    wordCount.textContent = `${words} words`;
+}
+
+function showError(message) {
+    errorMessage.textContent = message;
+    setTimeout(() => { if (errorMessage.textContent === message) errorMessage.textContent = ''; }, 5000);
+}
+
+function setLoading(active) {
+    loadingSpinner.classList.toggle('hidden', !active);
+    resultCard.classList.toggle('loading', active);
+}
+
+async function translateText() {
+    const text = textArea.value.trim();
+    if (!text) {
+        showError('Enter text first.');
+        return;
+    }
+
+    setLoading(true);
+    errorMessage.textContent = '';
+
+    try {
+        const response = await fetch('/api/translate', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({text, source: sourceLang.value, target: targetLang.value}),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            showError(data.error || 'Translation failed.');
+            return;
+        }
+
+        translatedText.textContent = data.translated_text;
+        lastTranslation = {
+            source: sourceLang.value,
+            target: targetLang.value,
+            source_text: text,
+            translated_text: data.translated_text,
+        };
+    } catch (error) {
+        showError('Unable to translate right now.');
+    } finally {
+        setLoading(false);
+    }
+}
+
+function renderList(listNode, items, type) {
+    listNode.innerHTML = '';
+    if (!items.length) {
+        listNode.innerHTML = `<div class="tray-empty">No ${type} yet.</div>`;
+        return;
+    }
+    items.forEach(item => {
+        const itemEl = document.createElement('div');
+        itemEl.className = 'tray-item';
+        itemEl.innerHTML = `
+            <div class="tray-item-text">
+                <div class="tray-item-src">${item.source_text}</div>
+                <div class="tray-item-translated">${item.translated_text}</div>
+            </div>
+            <div class="tray-item-meta">${item.source.toUpperCase()} → ${item.target.toUpperCase()}</div>
+        `;
+        itemEl.addEventListener('click', () => {
+            textArea.value = item.source_text;
+            sourceLang.value = item.source;
+            targetLang.value = item.target;
+            translatedText.textContent = item.translated_text;
+            updateCounters();
+        });
+        listNode.appendChild(itemEl);
+    });
+}
+
+async function saveFavorite() {
+    if (!lastTranslation.translated_text) {
+        showError('Translate something before favoriting.');
+        return;
+    }
+    const response = await fetch('/api/favorite', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(lastTranslation),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+        showError(data.error || 'Unable to save favorite.');
+        return;
+    }
+    renderList(favoritesList, data.favorites, 'favorites');
+}
+
+function copyTranslation() {
+    const text = translatedText.textContent.trim();
+    if (!text) {
+        showError('Nothing to copy.');
+        return;
+    }
+    navigator.clipboard.writeText(text).then(() => showError('Copied to clipboard.')).catch(() => showError('Copy failed.'));
+}
+
+function speakTranslation() {
+    const text = translatedText.textContent.trim();
+    if (!text) {
+        showError('Nothing to speak.');
+        return;
+    }
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = targetLang.value;
+    if (isSpeaking) {
+        window.speechSynthesis.cancel();
+        isSpeaking = false;
+        return;
+    }
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+    isSpeaking = true;
+    utter.addEventListener('end', () => { isSpeaking = false; });
+}
+
+function downloadText() {
+    const text = translatedText.textContent.trim();
+    if (!text) {
+        showError('No translated text to download.');
+        return;
+    }
+    const blob = new Blob([text], {type: 'text/plain;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'translation.txt';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+}
+
+function swapLanguages() {
+    const currentSource = sourceLang.value;
+    sourceLang.value = targetLang.value;
+    targetLang.value = currentSource;
+}
+
+function toggleTheme() {
+    document.documentElement.classList.toggle('dark-theme');
+    localStorage.setItem('theme', document.documentElement.classList.contains('dark-theme') ? 'dark' : 'light');
+}
+
+function applyStoredTheme() {
+    const savedTheme = localStorage.getItem('theme');
+    if (savedTheme === 'dark') document.documentElement.classList.add('dark-theme');
+}
+
+function initSpeechRecognition() {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+        micBtn.disabled = true;
+        micBtn.title = 'Speech recognition not supported.';
+        return;
+    }
+    recognition = new SpeechRecognition();
+    recognition.lang = 'en-US';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.addEventListener('result', event => {
+        const transcript = event.results[0][0].transcript;
+        textArea.value = transcript;
+        updateCounters();
+        if (liveTranslate.checked) translateText();
+    });
+    recognition.addEventListener('end', () => micBtn.classList.remove('active'));
+}
+
+textArea.addEventListener('input', () => {
+    updateCounters();
+    if (liveTranslate.checked) {
+        clearTimeout(translateTimeout);
+        translateTimeout = setTimeout(translateText, 600);
+    }
+});
+translateBtn.addEventListener('click', event => { event.preventDefault(); translateText(); });
+clearBtn.addEventListener('click', () => { textArea.value = ''; translatedText.textContent = 'Start typing to translate.'; updateCounters(); });
+micBtn.addEventListener('click', () => {
+    if (!recognition) return;
+    micBtn.classList.add('active');
+    recognition.start();
+});
+copyBtn.addEventListener('click', copyTranslation);
+speakBtn.addEventListener('click', speakTranslation);
+favoriteBtn.addEventListener('click', saveFavorite);
+downloadBtn.addEventListener('click', downloadText);
+themeToggle.addEventListener('click', toggleTheme);
+swapButton.addEventListener('click', swapLanguages);
+
+fillLanguageOptions();
+updateCounters();
+applyStoredTheme();
+initSpeechRecognition();
+renderList(historyList, savedHistory, 'history');
+renderList(favoritesList, savedFavorites, 'favorites');
+</script>
+</body>
+</html>
